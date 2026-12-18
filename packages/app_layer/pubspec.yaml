@@ -1,0 +1,23 @@
+name: app_layer
+description: 应用层：启动引导、状态绑定与页面接线。三端 app 只需提供平台适配器即可运行。
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  lanshare_core:
+    path: ../core
+  material_ui: ^1.14.0
+  platform_contracts:
+    path: ../platform_contracts
+  ui_kit:
+    path: ../ui_kit
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

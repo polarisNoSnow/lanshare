@@ -1,0 +1,16 @@
+name: lanshare_core
+description: 局域网文件传输核心业务层：设备注册表、会话状态机、协议编解码与传输引擎。纯 Dart，可脱离 Flutter 单测。
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  crypto: ^3.0.3
+  platform_contracts:
+    path: ../platform_contracts
+
+dev_dependencies:
+  lints: ^4.0.0
+  test: ^1.25.0

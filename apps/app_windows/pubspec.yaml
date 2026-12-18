@@ -1,0 +1,27 @@
+name: lanshare_windows
+description: 局域网快传 Windows 客户端：仅提供平台适配器，业务与界面全部来自共享包。
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  app_layer:
+    path: ../../packages/app_layer
+  lanshare_core:
+    path: ../../packages/core
+  material_ui: ^1.14.0
+  platform_contracts:
+    path: ../../packages/platform_contracts
+  ui_kit:
+    path: ../../packages/ui_kit
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

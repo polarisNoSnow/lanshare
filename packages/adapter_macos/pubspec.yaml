@@ -1,0 +1,18 @@
+name: adapter_macos
+description: macOS 平台适配器实现，供 macOS 宿主工程直接引用。
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  platform_contracts:
+    path: ../platform_contracts
+  lanshare_core:
+    path: ../core
+
+dev_dependencies:
+  flutter_lints: ^6.0.0

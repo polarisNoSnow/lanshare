@@ -1,0 +1,7 @@
+name: platform_contracts
+description: 平台适配层接口契约与跨端共享模型，纯 Dart，无 Flutter 与 dart:io 依赖。
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"

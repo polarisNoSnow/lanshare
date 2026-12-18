@@ -1,0 +1,47 @@
+# ---- Dart / Flutter ----
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+**/build/
+.flutter-plugins
+.flutter-plugins-dependencies
+**/doc/api/
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# ---- Android ----
+**/android/.gradle/
+**/android/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+*.jks
+*.keystore
+key.properties
+
+# ---- Windows 宿主 ----
+**/windows/flutter/ephemeral/
+**/windows/runner/Release/
+**/windows/runner/Debug/
+
+# ---- macOS 宿主 ----
+**/macos/Flutter/ephemeral/
+**/macos/Pods/
+**/.symlinks/
+**/Flutter/Generated.xcconfig
+**/Flutter/flutter_export_environment.sh
+
+# ---- 本项目的本地产物 ----
+# 构建输出、单 exe 打包中间件、调试截图，都不进仓库
+.build/
+.screenshots/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.DS_Store
+Thumbs.db
+*.log

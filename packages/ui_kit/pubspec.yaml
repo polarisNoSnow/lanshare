@@ -1,0 +1,21 @@
+name: ui_kit
+description: 三端共用的设计令牌与界面组件，三端 UI 差异只允许出现在布局层。
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  lanshare_core:
+    path: ../core
+  material_ui: ^1.14.0
+  platform_contracts:
+    path: ../platform_contracts
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
