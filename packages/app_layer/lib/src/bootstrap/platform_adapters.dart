@@ -13,6 +13,7 @@ class PlatformAdapters {
     required this.deviceInfo,
     required this.lifecycle,
     this.settings,
+    this.localStore,
   });
 
   final NetworkAdapter network;
@@ -25,4 +26,8 @@ class PlatformAdapters {
 
   /// 用户设置持久化。为 null 时表示该平台不支持自定义接收目录。
   final SettingsAdapter? settings;
+
+  /// 聊天记录与传输历史的持久化。为 null 时退化到内存，
+  /// 功能可用但重启后不保留历史。
+  final LocalStoreAdapter? localStore;
 }

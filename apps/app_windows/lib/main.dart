@@ -6,6 +6,7 @@ import 'package:lanshare_core/core.dart';
 import 'package:flutter/widgets.dart';
 
 import 'src/windows_discovery_adapter.dart';
+import 'src/windows_local_store_adapter.dart';
 import 'src/windows_platform_adapters.dart';
 import 'src/windows_settings_adapter.dart';
 import 'src/windows_storage_adapter.dart';
@@ -48,6 +49,7 @@ Future<void> main() async {
         deviceInfo: WindowsDeviceInfoAdapter(),
         lifecycle: lifecycle,
         settings: WindowsSettingsAdapter(),
+        localStore: WindowsLocalStoreAdapter(),
       );
 
       final controller = await AppBootstrap(adapters: adapters, onDebug: _log).start();

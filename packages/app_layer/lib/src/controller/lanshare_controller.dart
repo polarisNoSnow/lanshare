@@ -17,6 +17,7 @@ class LanShareController extends ChangeNotifier {
     required this.engine,
     required this.discovery,
     required this.registry,
+    required this.chats,
     String? localAddress,
     String? saveDirectory,
     bool customSaveDirectory = false,
@@ -33,6 +34,9 @@ class LanShareController extends ChangeNotifier {
   final DiscoveryService discovery;
   final DeviceRegistry registry;
 
+  /// 聊天消息与文件传输历史。所有消息状态迁移都在这里发生，UI 只读。
+  final ChatRepository chats;
+
   DeviceIdentity identity;
 
   String _selfName;
@@ -47,7 +51,9 @@ class LanShareController extends ChangeNotifier {
   StreamSubscription<TransferSession>? _sessionSubscription;
   StreamSubscription<DeviceEvent>? _eventSubscription;
   StreamSubscription<NetworkSnapshot>? _networkSubscription;
+  StreamSubscription<ChatMessage>? _chatSubscription;
   Timer? _progressFlush;
+  bool _refreshing = false;
 
   String get selfName => _selfName;
 
@@ -113,6 +119,117 @@ class LanShareController extends ChangeNotifier {
   Future<void> sendFile(Device device, String filePath) =>
       engine.sendFile(target: device, filePath: filePath);
 
+  /// 最近会话，按最后一条消息时间倒序。含已离线但仍有历史的设备。
+  List<ChatConversation> get conversations {
+    final online = _devices.map((device) => device.deviceId).toSet();
+    return chats.conversations(online);
+  }
+
+  List<ChatMessage> messagesWith(String peerDeviceId) =>
+      chats.messagesWith(peerDeviceId);
+
+  Device? deviceById(String deviceId) {
+    for (final device in _devices) {
+      if (device.deviceId == deviceId) return device;
+    }
+    return null;
+  }
+
+  bool isDeviceOnline(String deviceId) => deviceById(deviceId) != null;
+
+  /// 是否有正在进行的传输。刷新连接会中断它，调用方需要先提示用户。
+  bool get hasActiveSession => _sessions.values.any((session) => session.isActive);
+
+  /// 手动刷新连接是否进行中，用于按钮转圈。
+  bool get refreshing => _refreshing;
+
+  /// 发送一条文本消息。
+  ///
+  /// 消息先以 sending 入列表并立即通知 UI（乐观更新），再异步投递：
+  /// 成功转 sent，失败转 failed 并保留原因，用户可点重试。
+  Future<void> sendText(String peerDeviceId, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+
+    final peer = deviceById(peerDeviceId);
+    final message = chats.addOutgoingText(
+      peerDeviceId: peerDeviceId,
+      peerName: peer?.name ?? _peerNameOf(peerDeviceId) ?? '未知设备',
+      text: trimmed,
+    );
+    notifyListeners();
+    await _deliver(message);
+  }
+
+  /// 重试一条失败消息。复用原 messageId，对端重复收到时能去重。
+  Future<void> retryMessage(String messageId) async {
+    final message = chats.byId(messageId);
+    if (message == null || !message.canRetry) return;
+
+    chats.markSending(messageId);
+    notifyListeners();
+    await _deliver(message.copyWith(state: ChatDeliveryState.sending));
+  }
+
+  Future<void> _deliver(ChatMessage message) async {
+    final peer = deviceById(message.peerDeviceId);
+    if (peer == null) {
+      // 对方已离线：不必发起连接，直接给出可重试的失败态。
+      chats.markFailed(message.id, code: TransferErrorCode.networkInterrupted);
+      notifyListeners();
+      return;
+    }
+
+    final result = await engine.sendChat(target: peer, message: message);
+    if (result.succeeded) {
+      chats.markSent(message.id);
+    } else {
+      chats.markFailed(
+        message.id,
+        code: result.error?.code ?? TransferErrorCode.unknown,
+      );
+    }
+    notifyListeners();
+  }
+
+  String? _peerNameOf(String peerDeviceId) {
+    final history = chats.messagesWith(peerDeviceId);
+    return history.isEmpty ? null : history.last.peerName;
+  }
+
+  void _onIncomingChat(ChatMessage message) {
+    // 重复投递（发送端重试、确认丢失）在这里被丢掉，不会产生重复气泡。
+    if (chats.addIncoming(message) == null) return;
+    notifyListeners();
+  }
+
+  /// 重建监听端口与发现通道。
+  ///
+  /// 移动端进程被系统挂起后，组播组成员关系会被收回、ServerSocket 也可能失效，
+  /// 表现为"还能发、收不到"。这里把整条链路重来一遍，不必重启应用。
+  Future<bool> refreshConnection() async {
+    if (_refreshing) return false;
+    _refreshing = true;
+    notifyListeners();
+
+    try {
+      await discovery.stop();
+      await engine.stop();
+      await engine.start();
+      await discovery.restart(port: engine.port);
+      // 刷新前拿到的设备条目带着旧端口，留着只会让用户点了发送就失败。
+      registry.clear();
+      _push(const AppNotice('已重新连接局域网', NoticeKind.success));
+      return true;
+    } catch (error) {
+      _push(AppNotice('重连失败：$error', NoticeKind.error));
+      return false;
+    } finally {
+      _refreshing = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> respond(String sessionId, {required bool accept}) =>
       engine.respondToOffer(sessionId, accept: accept);
 
@@ -126,6 +243,7 @@ class LanShareController extends ChangeNotifier {
 
     _sessionSubscription = engine.sessionUpdates.listen(_onSession);
     _eventSubscription = registry.events.listen(_onDeviceEvent);
+    _chatSubscription = engine.incomingChats.listen(_onIncomingChat);
 
     _networkSubscription = adapters.network.watch().listen((snapshot) {
       final address =
@@ -152,6 +270,23 @@ class LanShareController extends ChangeNotifier {
     }
 
     if (!stateChanged) return;
+
+    // 每次传输进入终态都落一条文件消息，聊天记录因此天然包含传输历史。
+    // 记录按 sessionId 去重，重复推送不会产生多余条目。
+    if (!session.isActive) {
+      final recorded = chats.addFileRecord(
+        sessionId: session.sessionId,
+        peerDeviceId: session.peerDeviceId,
+        peerName: session.peerName,
+        fileName: session.fileName,
+        sizeBytes: session.totalBytes,
+        outgoing: session.direction == TransferDirection.send,
+        succeeded: session.state == TransferState.completed,
+        errorCode: session.error?.code,
+      );
+      if (recorded != null) notifyListeners();
+    }
+
     if (session.state == TransferState.completed) {
       _push(AppNotice('${session.fileName} 传输完成', NoticeKind.success));
     } else if (session.state == TransferState.failed) {
@@ -183,8 +318,11 @@ class LanShareController extends ChangeNotifier {
     _sessionSubscription?.cancel();
     _eventSubscription?.cancel();
     _networkSubscription?.cancel();
+    _chatSubscription?.cancel();
+    // 退出前把排队中的写入排空，最后一条消息才不会丢。
+    unawaited(chats.flush());
     _notices.close();
-    unawaited(discovery.stop());
+    unawaited(discovery.dispose());
     unawaited(engine.dispose());
     unawaited(registry.dispose());
     super.dispose();

@@ -6,6 +6,7 @@ import 'package:lanshare_core/core.dart';
 
 import 'src/android_adapters.dart';
 import 'src/android_file_picker.dart';
+import 'src/android_local_store_adapter.dart';
 import 'src/android_multicast_lock.dart';
 import 'src/android_settings_adapter.dart';
 import 'src/android_storage_adapter.dart';
@@ -36,6 +37,7 @@ Future<void> main() async {
       deviceInfo: AndroidDeviceInfoAdapter(),
       lifecycle: lifecycle,
       settings: AndroidSettingsAdapter(),
+      localStore: AndroidLocalStoreAdapter(),
     ),
     pickFile: pickFileWithDialog,
     onDebug: (message) => stdout.writeln('[lanshare] $message'),

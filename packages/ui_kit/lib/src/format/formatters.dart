@@ -30,3 +30,10 @@ String formatEta(Duration? eta) {
   }
   return '约 ${eta.inHours} 小时 ${eta.inMinutes % 60} 分';
 }
+
+/// 消息气泡上的时间，只到分钟。历史消息跨天时也不需要日期，按时间顺序看即可。
+String formatClock(DateTime time) {
+  final hour = time.hour.toString().padLeft(2, '0');
+  final minute = time.minute.toString().padLeft(2, '0');
+  return '$hour:$minute';
+}

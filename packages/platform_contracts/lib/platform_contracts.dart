@@ -1,6 +1,7 @@
 export 'src/device_info_adapter.dart';
 export 'src/discovery_adapter.dart';
 export 'src/lifecycle_adapter.dart';
+export 'src/local_store_adapter.dart';
 export 'src/models.dart';
 export 'src/network_adapter.dart';
 export 'src/notification_adapter.dart';

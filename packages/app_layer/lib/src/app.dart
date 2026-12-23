@@ -76,7 +76,38 @@ class _LanShareAppState extends State<LanShareApp> {
     _messengerKey.currentState?.showSnackBar(SnackBar(content: Text(notice.message)));
   }
 
-  Future<void> _onSelectDevice(Device device) async {
+  /// 打开与某个对端的聊天页。页面跟随控制器重建，消息状态一变就立刻可见。
+  void _openChat(String peerDeviceId, String peerName) {
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+
+    navigator.push(MaterialPageRoute<void>(
+      builder: (_) => AnimatedBuilder(
+        animation: widget.controller,
+        builder: (context, _) {
+          final controller = widget.controller;
+          return ChatPage(
+            peerName: peerName,
+            messages: controller.messagesWith(peerDeviceId),
+            online: controller.isDeviceOnline(peerDeviceId),
+            onSendText: (text) => controller.sendText(peerDeviceId, text),
+            onRetry: controller.retryMessage,
+            onSendFile: () => _sendFileTo(peerDeviceId),
+          );
+        },
+      ),
+    ));
+  }
+
+  /// 聊天页里的发文件入口。走的仍是原来的 pickFile + engine.sendFile，
+  /// 文件传输逻辑没有因为新增聊天而改动。
+  Future<void> _sendFileTo(String peerDeviceId) async {
+    final device = widget.controller.deviceById(peerDeviceId);
+    if (device == null) {
+      _showNotice(const AppNotice('对方已离线，暂时无法发送文件', NoticeKind.error));
+      return;
+    }
+
     final picker = widget.pickFile;
     if (picker == null) {
       _showNotice(const AppNotice('当前平台尚未接入文件选择器', NoticeKind.info));
@@ -86,6 +117,33 @@ class _LanShareAppState extends State<LanShareApp> {
     final path = await picker();
     if (path == null || path.isEmpty) return;
     await widget.controller.sendFile(device, path);
+  }
+
+  /// 刷新连接前先确认：重建监听会打断正在进行的传输。
+  Future<void> _refreshConnection() async {
+    if (widget.controller.hasActiveSession) {
+      final context = _navigatorKey.currentContext;
+      if (context == null) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('刷新连接'),
+          content: const Text('当前有正在进行的传输，刷新会中断它。确定继续吗？'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('继续刷新'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    await widget.controller.refreshConnection();
   }
 
   /// 编辑接收目录。改动立即写入引擎与设置存储，不必重启应用。
@@ -129,10 +187,15 @@ class _LanShareAppState extends State<LanShareApp> {
             localAddress: controller.localAddress,
             devices: controller.devices,
             sessions: controller.sessions,
+            conversations: controller.conversations,
             onRename: controller.rename,
-            onSelectDevice: _onSelectDevice,
+            onOpenChat: (device) => _openChat(device.deviceId, device.name),
+            onOpenConversation: (conversation) =>
+                _openChat(conversation.peerDeviceId, conversation.peerName),
             onCancelSession: controller.cancel,
             onOpenSettings: _openSettings,
+            onRefreshConnection: _refreshConnection,
+            refreshing: controller.refreshing,
           );
         },
       ),

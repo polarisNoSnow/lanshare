@@ -73,6 +73,20 @@ class DeviceRegistry {
     _emitList();
   }
 
+  /// 清空设备表。手动刷新连接后调用，避免残留带旧端口或旧地址的条目——
+  /// 那些条目在刷新后是连不上的，留着只会让用户点了发送就失败。
+  void clear() {
+    if (_devices.isEmpty) return;
+    final removed = _devices.values.toList();
+    _devices.clear();
+    for (final device in removed) {
+      _emitEvent(DeviceEvent(DeviceEventType.left, device));
+    }
+    // 清空后 signature 是空串，与初始值相同会被去重逻辑跳过，这里直接推一次。
+    _lastSignature = '';
+    if (!_listController.isClosed) _listController.add(snapshot);
+  }
+
   void _sweep() {
     if (_devices.isEmpty) return;
     final now = _clock();

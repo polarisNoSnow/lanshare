@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:platform_contracts/platform_contracts.dart';
 
+import '../domain/chat_message.dart';
 import '../domain/device.dart';
 import '../domain/incoming_offer.dart';
 import '../domain/transfer_error.dart';
@@ -43,6 +44,8 @@ class TransferEngine {
       StreamController<TransferSession>.broadcast();
   final StreamController<IncomingOffer> _offers =
       StreamController<IncomingOffer>.broadcast();
+  final StreamController<ChatMessage> _incomingChats =
+      StreamController<ChatMessage>.broadcast();
   final Map<String, TransferSession> _sessions = <String, TransferSession>{};
   final Map<String, TransferStateMachine> _machines = <String, TransferStateMachine>{};
   final Map<String, _ReceivingSession> _receiving = <String, _ReceivingSession>{};
@@ -54,6 +57,9 @@ class TransferEngine {
 
   /// 待用户确认的入站请求流。
   Stream<IncomingOffer> get incomingOffers => _offers.stream;
+
+  /// 收到的文本/文件消息。聊天与文件传输共用控制端口，不额外占端口。
+  Stream<ChatMessage> get incomingChats => _incomingChats.stream;
 
   List<TransferSession> get sessions => List<TransferSession>.unmodifiable(_sessions.values);
 
@@ -91,6 +97,7 @@ class TransferEngine {
     await stop();
     if (!_sessionUpdates.isClosed) await _sessionUpdates.close();
     if (!_offers.isClosed) await _offers.close();
+    if (!_incomingChats.isClosed) await _incomingChats.close();
   }
 
   /// 发送端发起传输。失败不抛异常，而是返回带错误码的终态会话，UI 直接展示原因。
@@ -157,6 +164,55 @@ class TransferEngine {
       connection?.dispose();
     }
     return _sessions[sessionId]!;
+  }
+
+  /// 发送一条文本消息。
+  ///
+  /// 复用文件传输的控制端口与握手流程：连上 → hello → chat → 等 chatAck → 关闭。
+  /// 用短连接而不是长连接，是为了让移动端进后台后没有"需要恢复的连接"这个状态，
+  /// 失败直接落到消息状态上，用户点重试即可。
+  Future<ChatSendResult> sendChat({
+    required Device target,
+    required ChatMessage message,
+  }) async {
+    PeerConnection? connection;
+    try {
+      final socket = await Socket.connect(target.host, target.port, timeout: handshakeTimeout);
+      connection = PeerConnection(socket);
+
+      // 直接用消息 id 当会话标识：重试时同一个 id 仍能对上，
+      // 也方便日志里把一条消息的两次尝试串起来。
+      connection.send(Frame.json(
+        FrameType.hello,
+        message.id,
+        HelloMessage(
+          deviceId: identity.deviceId,
+          name: identity.deviceName,
+          platform: identity.platform,
+          protoVersion: kProtocolVersion,
+        ).toJson(),
+      ));
+
+      final helloAck = await connection.frames
+          .firstWhere((frame) => frame.type == FrameType.helloAck)
+          .timeout(handshakeTimeout);
+      if (helloAck.jsonBody['ok'] != true) {
+        throw const TransferError(TransferErrorCode.protocolMismatch);
+      }
+
+      connection.send(Frame.json(FrameType.chat, message.id, message.toWireJson()));
+      final ack = await connection.frames
+          .firstWhere((frame) => frame.type == FrameType.chatAck)
+          .timeout(handshakeTimeout);
+      if (ack.jsonBody['id'] != message.id) {
+        throw const TransferError(TransferErrorCode.timeout);
+      }
+      return const ChatSendResult.ok();
+    } catch (error) {
+      return ChatSendResult.failed(mapToTransferError(error));
+    } finally {
+      connection?.dispose();
+    }
   }
 
   /// 用户对入站请求作出选择。空间不足、路径不可写等失败原因会回传给发送端。
@@ -327,6 +383,35 @@ class TransferEngine {
             if (receiving == null) break;
             await receiving.transfer?.deletePartial();
             _cancelSession(frame.sessionId);
+            break;
+          }
+
+          case FrameType.chat: {
+            if (peerId.isEmpty) {
+              await connection.close();
+              return;
+            }
+            final message = ChatMessage.fromWireJson(
+              frame.jsonBody,
+              peerDeviceId: peerId,
+              fallbackPeerName: peerName,
+            );
+            if (message.id.isEmpty) break;
+
+            // 先回执再上抛：回执表示本进程确实收下了这条消息。
+            // 落盘由上层异步完成，不让磁盘 IO 拖慢确认，
+            // 因此"已送达"语义是"对方进程收到"，不是"对方已读"。
+            connection.send(Frame.json(
+              FrameType.chatAck,
+              frame.sessionId,
+              <String, Object?>{'id': message.id},
+            ));
+            if (!_incomingChats.isClosed) _incomingChats.add(message);
+            break;
+          }
+
+          case FrameType.chatAck: {
+            // 发送端在 sendChat 内部直接消费该帧，走不到这里。
             break;
           }
 

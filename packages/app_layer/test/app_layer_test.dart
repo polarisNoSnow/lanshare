@@ -137,12 +137,15 @@ void main() {
   late _MemorySettings settings;
   late DeviceRegistry registry;
   late TransferEngine localEngine;
+  late MemoryLocalStore chatStore;
+  late ChatRepository chats;
 
   setUp(() async {
     workDir = await Directory.systemTemp.createTemp('lanshare_app_');
 
     storage = _MemoryStorage();
     settings = _MemorySettings();
+    chatStore = MemoryLocalStore();
     localEngine = TransferEngine(
       identity: const DeviceIdentity(
         deviceId: 'local-device',
@@ -168,6 +171,9 @@ void main() {
       registry: registry,
     );
 
+    chats = ChatRepository(store: chatStore);
+    await chats.load();
+
     controller = LanShareController(
       adapters: PlatformAdapters(
         network: _NoopNetwork(),
@@ -187,6 +193,7 @@ void main() {
       engine: localEngine,
       discovery: discovery,
       registry: registry,
+      chats: chats,
       localAddress: '192.168.1.10',
       saveDirectory: 'mem://downloads',
     );
@@ -338,5 +345,157 @@ void main() {
     expect(storage.files.values.single.takeBytes(), payload);
 
     await remote.dispose();
+  });
+
+  test('发送文本消息成功后标记为已送达', () async {
+    final remote = TransferEngine(
+      identity: const DeviceIdentity(
+        deviceId: 'peer-d',
+        deviceName: '远端',
+        platform: AppPlatform.windows,
+      ),
+      storage: _MemoryStorage(),
+      controlPort: 47230,
+    );
+    await remote.start();
+
+    final received = remote.incomingChats.first;
+    registry.observe(PeerAnnouncement(
+      deviceId: 'peer-d',
+      name: '远端',
+      platform: AppPlatform.windows,
+      port: remote.port,
+      host: '127.0.0.1',
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    await controller.sendText('peer-d', '  你好  ');
+
+    final incoming = await received;
+    expect(incoming.text, '你好');
+    expect(incoming.outgoing, isFalse);
+
+    final mine = controller.messagesWith('peer-d').single;
+    expect(mine.state, ChatDeliveryState.sent);
+    expect(mine.text, '你好');
+
+    await remote.dispose();
+  });
+
+  test('对方离线时消息标为失败，重试后仍是失败态且可再次重试', () async {
+    await controller.sendText('ghost', '在吗');
+
+    final message = controller.messagesWith('ghost').single;
+    expect(message.state, ChatDeliveryState.failed);
+    expect(message.errorCode, 'NET_INTERRUPTED');
+    expect(message.canRetry, isTrue);
+
+    await controller.retryMessage(message.id);
+
+    final retried = controller.messagesWith('ghost').single;
+    expect(retried.state, ChatDeliveryState.failed);
+    expect(retried.canRetry, isTrue);
+  });
+
+  test('收到对端消息后进入最近会话且不显示为已送达', () async {
+    final remote = TransferEngine(
+      identity: const DeviceIdentity(
+        deviceId: 'peer-c',
+        deviceName: '远端',
+        platform: AppPlatform.windows,
+      ),
+      storage: _MemoryStorage(),
+      controlPort: 47240,
+    );
+    await remote.start();
+
+    await remote.sendChat(
+      target: Device(
+        deviceId: 'local-device',
+        name: '本机',
+        platform: AppPlatform.windows,
+        host: '127.0.0.1',
+        port: localEngine.port,
+        protoVersion: kProtocolVersion,
+        lastSeen: DateTime.now(),
+      ),
+      message: ChatMessage(
+        id: 'a' * 32,
+        peerDeviceId: 'local-device',
+        peerName: '远端',
+        kind: ChatMessageKind.text,
+        text: '看下这个方案',
+        sentAt: DateTime.now(),
+        state: ChatDeliveryState.sending,
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    final list = controller.messagesWith('peer-c');
+    expect(list, hasLength(1));
+    expect(list.single.text, '看下这个方案');
+    expect(list.single.outgoing, isFalse);
+    expect(list.single.state, ChatDeliveryState.received);
+    expect(controller.conversations, hasLength(1));
+
+    await remote.dispose();
+  });
+
+  test('文件传输完成后在聊天记录里留下文件消息', () async {
+    final remote = TransferEngine(
+      identity: const DeviceIdentity(
+        deviceId: 'peer-e',
+        deviceName: '远端',
+        platform: AppPlatform.windows,
+      ),
+      storage: _MemoryStorage(),
+      controlPort: 47250,
+    );
+    await remote.start();
+
+    final file = File('${workDir.path}${Platform.pathSeparator}report.pdf');
+    await file.writeAsBytes(Uint8List.fromList(List<int>.generate(1024, (i) => i % 200)));
+
+    final offerFuture = localEngine.incomingOffers.first;
+    final sendFuture = remote.sendFile(
+      target: Device(
+        deviceId: 'local-device',
+        name: '本机',
+        platform: AppPlatform.windows,
+        host: '127.0.0.1',
+        port: localEngine.port,
+        protoVersion: kProtocolVersion,
+        lastSeen: DateTime.now(),
+      ),
+      filePath: file.path,
+    );
+
+    final offer = await offerFuture;
+    await controller.respond(offer.sessionId, accept: true);
+    await sendFuture;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    final records = controller
+        .messagesWith('peer-e')
+        .where((message) => message.kind == ChatMessageKind.file)
+        .toList();
+    expect(records, hasLength(1));
+    expect(records.single.text, 'report.pdf');
+    expect(records.single.outgoing, isFalse);
+    expect(records.single.state, ChatDeliveryState.sent);
+    expect(records.single.sizeBytes, 1024);
+
+    await remote.dispose();
+  });
+
+  test('聊天记录落入本地存储，重新加载后完整还原', () async {
+    await controller.sendText('ghost', '第一条');
+    await chats.flush();
+
+    final restored = ChatRepository(store: chatStore);
+    await restored.load();
+
+    expect(restored.messagesWith('ghost').single.text, '第一条');
+    expect(restored.messagesWith('ghost').single.state, ChatDeliveryState.failed);
   });
 }

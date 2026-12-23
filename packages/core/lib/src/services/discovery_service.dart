@@ -74,4 +74,27 @@ class DiscoveryService {
     await mdns?.stop();
     await heartbeat.stop();
   }
+
+  /// 重建发现通道。
+  ///
+  /// 移动端进程从后台恢复后，组播组成员关系常被系统悄悄收回，
+  /// 表现为"心跳发得出去、却收不到对方"；同时控制端口重绑后
+  /// 必须用新端口重新通告，否则对端会连到旧端口。
+  /// 手动刷新入口就是调这个方法。
+  Future<void> restart({required int port}) async {
+    await stop();
+
+    final next = heartbeat.self.copyWith(port: port);
+    heartbeat.updateSelf(next);
+    await mdns?.announceUpdated(next);
+
+    await start();
+  }
+
+  /// 真正释放资源。区别于 [stop]：这里会关掉底层事件流，之后不可再 start。
+  Future<void> dispose() async {
+    await stop();
+    await mdns?.dispose();
+    await heartbeat.dispose();
+  }
 }

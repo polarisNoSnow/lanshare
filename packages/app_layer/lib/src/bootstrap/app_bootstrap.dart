@@ -61,12 +61,18 @@ class AppBootstrap {
     await _ensurePermissions();
     await discovery.start();
 
+    // 聊天记录在 UI 挂载之前加载完，重启后打开会话立刻就有历史，
+    // 不会先闪一个空列表再补内容。
+    final chats = ChatRepository(store: adapters.localStore ?? MemoryLocalStore());
+    await chats.load();
+
     return LanShareController(
       adapters: adapters,
       identity: identity,
       engine: engine,
       discovery: discovery,
       registry: registry,
+      chats: chats,
       localAddress: address,
       saveDirectory: engine.saveDirectoryOverride,
       customSaveDirectory: hasCustom,

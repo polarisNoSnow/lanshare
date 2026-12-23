@@ -17,7 +17,9 @@ enum FrameType {
   result(0x31),
   cancel(0x40),
   ping(0x50),
-  pong(0x51);
+  pong(0x51),
+  chat(0x60),
+  chatAck(0x61);
 
   const FrameType(this.code);
 

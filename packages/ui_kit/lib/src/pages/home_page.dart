@@ -1,12 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:lanshare_core/core.dart';
 
+import '../format/formatters.dart';
 import '../theme/app_theme.dart';
 import '../widgets/device_card.dart';
 import '../widgets/empty_hint.dart';
+import '../widgets/online_dot.dart';
 import '../widgets/transfer_progress_card.dart';
 
-/// 主页面：本机信息 + 在线设备 + 传输任务。
+/// 主页面：本机信息 + 在线设备 + 最近会话 + 传输任务。
 ///
 /// 只做展示，设备与会话数据由应用层订阅 core 的 Stream 后传入，
 /// 因此三端页面代码完全一致，平台差异只留在这里之外的适配层。
@@ -17,22 +19,41 @@ class LanShareHomePage extends StatelessWidget {
     required this.devices,
     required this.sessions,
     this.localAddress,
+    this.conversations = const <ChatConversation>[],
     this.onRename,
-    this.onSelectDevice,
+    this.onOpenChat,
+    this.onOpenConversation,
     this.onCancelSession,
     this.onOpenSettings,
+    this.onRefreshConnection,
+    this.refreshing = false,
   });
 
   final String selfName;
   final String? localAddress;
   final List<Device> devices;
   final List<TransferSession> sessions;
+
+  /// 最近会话，含已离线但仍有历史的设备。
+  final List<ChatConversation> conversations;
+
   final Future<void> Function(String name)? onRename;
-  final ValueChanged<Device>? onSelectDevice;
+
+  /// 点击在线设备，进入与该设备的聊天页。
+  final ValueChanged<Device>? onOpenChat;
+
+  /// 点击最近会话条目。离线设备没有 Device 对象，只能按会话进入。
+  final ValueChanged<ChatConversation>? onOpenConversation;
+
   final ValueChanged<String>? onCancelSession;
 
   /// 打开接收目录等设置。为 null 时不显示入口。
   final VoidCallback? onOpenSettings;
+
+  /// 手动刷新连接。移动端从后台恢复后用它重建监听与发现通道。
+  final VoidCallback? onRefreshConnection;
+
+  final bool refreshing;
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +62,18 @@ class LanShareHomePage extends StatelessWidget {
         title: const Text('局域网快传'),
         centerTitle: false,
         actions: <Widget>[
+          if (onRefreshConnection != null)
+            IconButton(
+              tooltip: '刷新连接',
+              onPressed: refreshing ? null : onRefreshConnection,
+              icon: refreshing
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+            ),
           if (onOpenSettings != null)
             IconButton(
               tooltip: '设置',
@@ -74,10 +107,26 @@ class LanShareHomePage extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: AppTokens.space8),
                   child: DeviceCard(
                     device: device,
-                    onTap: onSelectDevice == null ? null : () => onSelectDevice!(device),
+                    onTap: onOpenChat == null ? null : () => onOpenChat!(device),
                   ),
                 ),
               ),
+            if (conversations.isNotEmpty) ...<Widget>[
+              const SizedBox(height: AppTokens.space20),
+              _SectionHeader(title: '最近会话', count: conversations.length),
+              const SizedBox(height: AppTokens.space8),
+              ...conversations.map(
+                (conversation) => Padding(
+                  padding: const EdgeInsets.only(bottom: AppTokens.space8),
+                  child: _ConversationCard(
+                    conversation: conversation,
+                    onTap: onOpenConversation == null
+                        ? null
+                        : () => onOpenConversation!(conversation),
+                  ),
+                ),
+              ),
+            ],
             if (sessions.isNotEmpty) ...<Widget>[
               const SizedBox(height: AppTokens.space20),
               const _SectionHeader(title: '传输任务'),
@@ -177,6 +226,81 @@ class _SelfCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 最近会话条目。与设备卡片的区别在于：这里的对端可能已经离线，
+/// 但历史记录仍然要能打开，否则离线设备的聊天就再也看不到了。
+class _ConversationCard extends StatelessWidget {
+  const _ConversationCard({required this.conversation, this.onTap});
+
+  final ChatConversation conversation;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final last = conversation.lastMessage;
+
+    return Card(
+      elevation: 0,
+      color: scheme.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppTokens.space16,
+            vertical: AppTokens.space12,
+          ),
+          child: Row(
+            children: <Widget>[
+              OnlineDot(active: conversation.online),
+              const SizedBox(width: AppTokens.space12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      conversation.peerName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _preview(last),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppTokens.space8),
+              Text(
+                formatClock(last.sentAt),
+                style: theme.textTheme.labelSmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _preview(ChatMessage message) {
+    if (message.kind == ChatMessageKind.file) {
+      final prefix = message.outgoing ? '我发出的文件' : '收到的文件';
+      return '$prefix · ${message.text}';
+    }
+    return message.outgoing ? '我：${message.text}' : message.text;
   }
 }
 

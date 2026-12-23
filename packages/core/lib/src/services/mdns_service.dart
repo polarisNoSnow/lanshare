@@ -114,6 +114,8 @@ class MdnsService {
     _announce();
   }
 
+  /// 停止收发但保留 peer 流：手动刷新连接时需要重新 [start]，
+  /// 若在这里关掉流，重启后就再也收不到任何设备。
   Future<void> stop() async {
     _queryTimer?.cancel();
     _announceTimer?.cancel();
@@ -121,6 +123,10 @@ class MdnsService {
     _announceTimer = null;
     _socket?.close();
     _socket = null;
+  }
+
+  Future<void> dispose() async {
+    await stop();
     if (!_peers.isClosed) await _peers.close();
   }
 

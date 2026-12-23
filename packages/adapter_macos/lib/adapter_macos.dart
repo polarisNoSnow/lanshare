@@ -287,6 +287,46 @@ class MacosSettingsAdapter implements SettingsAdapter {
   }
 }
 
+/// 聊天记录与传输历史：~/Library/Application Support/LanShare/store/<key>.json。
+class MacosLocalStoreAdapter implements LocalStoreAdapter {
+  MacosLocalStoreAdapter({String? directory})
+      : _directory = directory ?? _defaultDirectory();
+
+  final String _directory;
+
+  static String _defaultDirectory() {
+    final home = Platform.environment['HOME'] ?? Directory.current.path;
+    return '$home/Library/Application Support/LanShare/store';
+  }
+
+  File _file(String key) => File('$_directory/${_safeKey(key)}.json');
+
+  @override
+  Future<String?> read(String key) async {
+    final file = _file(key);
+    if (!await file.exists()) return null;
+    try {
+      return await file.readAsString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    final file = _file(key);
+    await file.parent.create(recursive: true);
+
+    // 先写临时文件再替换，进程中断不会留下半截 JSON。
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(value, flush: true);
+    if (await file.exists()) await file.delete();
+    await temp.rename(file.path);
+  }
+
+  String _safeKey(String key) => key.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+}
+
 /// 用 osascript 调系统文件面板，无需第三方插件。
 /// 用户取消时 osascript 返回非零退出码，这里返回 null。
 Future<String?> pickFileWithDialog() async {
