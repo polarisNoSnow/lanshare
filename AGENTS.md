@@ -3,7 +3,7 @@
 本文件记录这个项目的**设计决策、踩过的坑、当前进度与后续方向**。
 任何接手者（人类或 AI agent）动代码之前先读这一份，可以避免重复踩坑。
 
-最后一次更新：2026-12-17。
+最后一次更新：2026-12-23。
 
 ---
 
@@ -82,6 +82,23 @@ cd d:\Coding\trae-ws\apps\app_android; flutter build apk --release
 
 单 exe 打包的完整命令见 [README.md](README.md#打包成单个-exe)，stub 源码在 `tools/windows-portable/LanShareLauncher.cs`。
 
+### 发布产物
+
+| 产物 | 路径 | 发布时的备注 |
+| --- | --- | --- |
+| 单 exe | `.build/portable/LanShare.exe` | 约 11.2 MB，自解压到 `%LOCALAPPDATA%\LanShare\app` |
+| APK | `apps/app_android/build/app/outputs/flutter-apk/app-release.apk` | 约 47 MB，含三套 ABI；`--split-per-abi` 可降到 16 MB |
+
+两者都通过 GitHub Releases 分发，不进 git 历史（`.build/` 已在 `.gitignore` 中，APK 属于 `build/`）。
+
+```powershell
+# 用 gh CLI 发布（需先 gh auth login）
+gh release create v0.2.0 `
+  ".build/portable/LanShare.exe" `
+  "apps/app_android/build/app/outputs/flutter-apk/app-release.apk" `
+  --title "v0.2.0 即时聊天" --notes "新增聊天、消息状态、失败重试、本地历史、手动重连"
+```
+
 ## 5. 代码地图
 
 ### platform_contracts（契约层）
@@ -92,6 +109,7 @@ cd d:\Coding\trae-ws\apps\app_android; flutter build apk --release
 | `src/discovery_adapter.dart` | 平台侧发现通道插口（当前两端都是空实现，发现实际由 core 的心跳 + mDNS 完成） |
 | `src/storage_adapter.dart` | `defaultSaveDirectory` / `freeBytes` / `openSink`，接收落盘全走这里 |
 | `src/settings_adapter.dart` | `readSaveDirectory` / `writeSaveDirectory`，null 表示恢复默认 |
+| `src/local_store_adapter.dart` | `read(key)` / `write(key)`，聊天与传输历史的持久化；平台只负责可靠落盘，不理解 JSON 结构 |
 | `src/device_info_adapter.dart` | 设备身份持久化与改名 |
 | `src/notification_adapter.dart` / `permission_adapter.dart` / `lifecycle_adapter.dart` | 通知、权限、前后台事件 |
 
@@ -106,7 +124,11 @@ cd d:\Coding\trae-ws\apps\app_android; flutter build apk --release
 | `protocol/dns_codec.dart` + `mdns_message.dart` | 自研 DNS 报文编解码，供 mDNS 发布与浏览用 |
 | `domain/transfer_state_machine.dart` | 唯一一张迁移表，非法迁移抛 `InvalidTransferTransition` |
 | `domain/transfer_error.dart` | 错误码 → 用户文案 → 是否可重试；`mapToTransferError` 把 errno 收敛成错误码 |
-| `services/transfer_engine.dart` | 端口池顺延、连接编排、`sendFile`、入站 offer 队列、`saveDirectoryOverride` |
+| `services/transfer_engine.dart` | 端口池顺延、连接编排、`sendFile`、`sendChat`、入站 offer 队列、`saveDirectoryOverride` |
+| `services/discovery_service.dart` | 合并两路发现；`restart(port:)` 是手动刷新重连的落点 |
+| `services/chat_repository.dart` | 消息顺序、状态迁移、按 id 去重、每次变更立即原子落盘、重启恢复 |
+| `domain/chat_message.dart` | 文本/文件消息模型、`sending/sent/failed/received` 四态、线上与存储两套序列化 |
+| `util/memory_local_store.dart` | `LocalStoreAdapter` 的内存实现，测试与平台无持久化能力时兜底 |
 | `services/heartbeat_service.dart` | UDP 组播 3s 通告 / 9s 超时，是本项目的主力发现通道 |
 | `services/mdns_service.dart` | 5353 端口发布 + 浏览，服务类型 `_lanshare._tcp.local`，与心跳并行 |
 | `services/incoming_transfer.dart` / `outgoing_transfer.dart` | 收/发两侧的数据搬运与 ACK 节流 |
@@ -117,7 +139,9 @@ cd d:\Coding\trae-ws\apps\app_android; flutter build apk --release
 
 | 文件 | 要点 |
 | --- | --- |
-| `ui_kit/src/pages/home_page.dart` | 唯一主页面，`onOpenSettings` 是后加的齿轮入口 |
+| `ui_kit/src/pages/home_page.dart` | 唯一主页面，`onOpenSettings` 是后加的齿轮入口；设备与最近会话都通向聊天页 |
+| `ui_kit/src/pages/chat_page.dart` | 会话页：消息流 + 输入栏 + 发文件入口，离线时禁用发送与附件 |
+| `ui_kit/src/widgets/chat_bubble.dart` | 气泡与三态图标；失败且是我方文本消息时，右侧挂重试按钮 |
 | `ui_kit/src/dialogs/incoming_offer_dialog.dart` | 接收确认弹窗，展示"保存到 + 路径" |
 | `ui_kit/src/dialogs/save_directory_dialog.dart` | 改接收目录，返回 `restoreDefault` 或 `path` |
 | `app_layer/src/bootstrap/app_bootstrap.dart` | 启动顺序：建引擎 → 解析接收目录 → 建发现 → 申请权限 → 返回控制器 |
@@ -131,6 +155,7 @@ cd d:\Coding\trae-ws\apps\app_android; flutter build apk --release
 | `app_windows/lib/main.dart` | `runZonedGuarded` + 崩溃日志写 `%TEMP%\lanshare_trace.log`（桌面端没控制台，只能靠文件） |
 | `app_windows/lib/src/windows_platform_adapters.dart` | 身份/权限/通知/生命周期；身份支持 `--device-id` 与 `LANSHARE_DEVICE_ID` 覆盖，用于同机多实例联调 |
 | `app_windows/lib/src/windows_discovery_adapter.dart` | `pickFileWithDialog` 走 PowerShell + WinForms（避免开发者模式），必须带 owner 窗体 + TopMost |
+| `app_windows/lib/src/windows_local_store_adapter.dart` | 聊天记录落 `%APPDATA%\LanShare\store\`，写临时文件后替换 |
 | `app_android/lib/main.dart` | 启动前先拿 MulticastLock，否则收不到组播 |
 | `app_android/android/app/src/main/kotlin/.../MainActivity.kt` | `lanshare/multicast` 通道，`acquire`/`release`，`setReferenceCounted(false)` |
 
@@ -150,6 +175,18 @@ ACK 携带的累计字节数因此天然等于"对方确实写下去了多少"�
 
 **为什么接收目录缓存进引擎**
 弹窗要立刻显示真实保存路径，不能弹出来再异步查一次（会闪）。所以启动时把自定义目录或平台默认目录写进 `TransferEngine.saveDirectoryOverride`。
+
+**为什么聊天走短连接**
+每条消息一次 `TCP 连接 → hello → chat → chatAck → 关闭`，与 `sendFile` 完全同构。局域网内握手 <10ms，体验上等同即时；换来的是不需要连接池、保活与断线检测。移动端进后台后连接本来就会死，短连接因此没有"需要恢复的连接"这一状态，失败直接落到消息状态上，用户点重试即可。
+
+**为什么聊天与文件记录共用一张消息表**
+文件传输进入终态时写入一条 `kind=file` 的消息到对应对端的会话流。一张表同时满足"聊天历史"与"文件传输记录"，不会出现两处不同步；主页的实时进度卡片仍是内存态，不受影响。
+
+**为什么 chatAck 在入站时就回，而不是等落盘**
+等待落盘会把确认延迟到下一次磁盘写入，重试窗口被拉长。这里把语义定成"对方进程已收下"而不是"已持久化"：引擎收到即 ack，落盘由上层异步完成。代价是极端情况下（ack 后进程被杀）可能丢一条，可以接受。
+
+**为什么 `MdnsService.stop()` 不关闭 peer 流**
+手动刷新重连是"stop → 改端口 → start"。若 stop 里把流关掉，重启后就再也收不到任何设备。流的生命周期交给 `dispose()`，stop 只负责停 socket 与定时器。
 
 **为什么单 exe 用自解压 stub**
 Flutter Windows 运行时硬性动态加载 `flutter_windows.dll` 和 `data/`，编译选项改不掉。用 `csc /resource:` 把整个 Release 打成内嵌资源，运行时解压到 `%LOCALAPPDATA%\LanShare\app`。用 payload 字节数当版本指纹写进 `.payload`，长度变了就重解压；文件被占用时跳过解压直接启动已有副本。
@@ -171,12 +208,15 @@ Flutter Windows 运行时硬性动态加载 `flutter_windows.dll` 和 `data/`，
 | 传输 30s 后握手超时 | 调试时读图/截图耗时超过 `handshakeTimeout` | 联调脚本把探针、等待、确认压进同一条命令，别在中间停顿 |
 | winget 装 7-Zip 报 1602 | UAC 被取消 | 改用系统自带 `csc.exe` 自解压，无需 UAC |
 | Flutter Windows 单个 exe 跑不起来 | 引擎必须从同目录加载 DLL 与 data | 见上文自解压 stub 方案，不要试图靠 CMake 静态链接 |
+| 手动刷新后设备列表永远空白 | `MdnsService.stop()` 把 peer 流一起关掉，重启后 `_peers.add` 被 `isClosed` 拦掉 | stop 只停 socket 与定时器，流的关闭交给 `dispose()` |
+| 重启后聊天记录顺序错乱 | 消息按 `sentAt` 排序，测试里给固定旧时间戳会排到真实消息之后 | 构造测试数据时让时间符合真实先后；排序逻辑本身不改 |
+| 同一条消息出现两个气泡 | 重试复用同一个 messageId，接收端不去重就会重复入库 | `ChatRepository.addIncoming` 按 id 去重，重复时返回 null |
 
 ## 8. 当前进度
 
 已完成并验证：
 
-- 全量测试通过：`core` 18 项、`ui_kit` 12 项（含截图基线）、`app_layer` 6 项
+- 全量测试通过：`core` 31 项、`ui_kit` 18 项（含截图基线）、`app_layer` 11 项
 - 五层包结构与单向依赖，`core` 可脱离 Flutter 跑 `dart test`
 - 协议编解码（含粘包/拆包）、消息体、版本兼容判断
 - 传输引擎：发送、接收确认、落盘、SHA-256 校验、错误码映射、端口顺延
@@ -184,7 +224,12 @@ Flutter Windows 运行时硬性动态加载 `flutter_windows.dll` 和 `data/`，
 - UI：主页、设备卡片、进度卡片、接收确认弹窗、改接收目录弹窗、空态
 - 三端适配器：Windows（完整）、Android（含 MulticastLock 原生通道 + file_picker）、macOS（适配器层完整，缺宿主工程）
 - 自定义接收目录：界面可改、立即生效、持久化、可恢复默认；`packages/app_layer/test/app_layer_test.dart` 6 个用例全绿
-- Windows release 构建通过；单 exe 打包产物 `LanShare.exe`（约 11 MB）实测首启解压、二次启动 0.3 秒
+- 即时聊天：文本消息 `sending/sent/failed` 三态、失败右侧重试、按 messageId 去重、接收端立即 ack
+- 本地持久化：`LocalStoreAdapter` 契约 + 三端实现，聊天与文件传输记录一并落盘，重启后完整恢复（Windows 真实文件系统实测）
+- 手动刷新重连：`DiscoveryService.restart(port:)` + `DeviceRegistry.clear()`，重建监听端口、心跳与 mDNS，无需重启应用
+- Windows release 构建通过；单 exe 打包产物 `LanShare.exe`（11.2 MB）实测首启解压 0.4 秒、二次启动 0.1 秒
+- Android release APK 构建通过（47 MB，三套 ABI），已确认包内包含聊天模块代码
+- Windows 单 exe 与 Android APK 已发布到 GitHub Releases
 
 尚未验证 / 未完成：
 
@@ -194,10 +239,13 @@ Flutter Windows 运行时硬性动态加载 `flutter_windows.dll` 和 `data/`，
 - 系统通知未接入，`NotificationAdapter` 两端都是空实现
 - 断点续传只具备"水位"基础（ACK 语义正确），**中途断线后的自动续传未实现**，当前失败即终态
 - `apps/app_android/lib/src/android_adapters.dart` 里 `AndroidDiscoveryAdapter` 的注释仍写着"退化为 UDP 心跳 / 未接 MulticastLock"，与现状不符，属于注释过时，改这个类时顺手清理
+- 聊天页在 Android 上尚未做真机验证：软键盘弹出时的列表避让、输入法回车行为、"刷新连接"在后台恢复后的实际效果都需要实测
+- 聊天记录目前是"全量重写一份 JSON"落盘。个人使用量级没有问题，单会话上万条时需要改成增量追加或分文件
+- 未做未读计数、消息搜索与撤回
 
 ## 9. 下一步（按优先级）
 
-1. **Android 真机验收**：装 APK，确认设备能互相看到（MulticastLock 生效）、文件选择器能选文件、接收目录设置能持久化
+1. **Android 真机验收**：装 APK，确认设备能互相看到（MulticastLock 生效）、文件选择器能选文件、聊天能收发、软键盘不遮挡输入栏、接收目录设置能持久化
 2. **断点续传**：基于现有 ACK 水位，在 `TransferEngine` 增加"重连 + 从 offset 续写"，状态机加 `resuming` 或复用 `paused → transferring`
 3. **macOS 落地**：在 Mac 上生成宿主工程，接线 `adapter_macos`，补 Info.plist 网络权限
 4. **系统通知**：Android 走 NotificationChannel，Windows 走 Toast，让后台接收有反馈

@@ -11,6 +11,10 @@
 - **断点水位**：ACK 在数据落盘之后才回传，因此已确认字节数天然就是可续传点
 - **统一界面**：三端同一套设计令牌与组件，实时进度、速度、剩余时间
 - **自定义接收目录**：可在界面里改保存位置，立即生效，重启后保留
+- **即时聊天**：点设备进入会话，一对一文本消息，气泡内实时显示发送中 / 已送达 / 发送失败
+- **失败可重试**：失败消息在气泡右侧出现重试按钮，重试复用同一条消息 id，对端不会收到重复气泡
+- **本地历史**：聊天与文件传输记录持久化到本地，重启后完整恢复，不丢数据
+- **手动重连**：移动端进程被系统挂起后可一键重建监听端口与发现通道，不必重启应用
 
 ## 架构
 
@@ -36,15 +40,15 @@ packages/platform_contracts   8 个适配接口 + 跨端共享模型（纯 Dart�
 packages/
   platform_contracts/   适配接口契约：network / discovery / storage /
                         notification / permission / device_info /
-                        lifecycle / settings
+                        lifecycle / settings / local_store
   core/                 业务内核，不依赖 Flutter
-    domain/             设备、会话、状态机、错误码
+    domain/             设备、会话、状态机、错误码、聊天消息
     protocol/           帧结构、增量解码、消息体、mDNS DNS 编解码
-    services/           心跳发现、mDNS 发布浏览、收发传输、速度采样
+    services/           心跳发现、mDNS 发布浏览、收发传输、速度采样、聊天仓库
     adapters/           三端共用的网卡枚举实现
-  ui_kit/               主题、主页、设备卡片、进度卡片、确认与设置弹窗
+  ui_kit/               主题、主页、聊天页、设备卡片、进度卡片、消息气泡、弹窗
   app_layer/            PlatformAdapters 组装、AppBootstrap、控制器、根组件
-  adapter_macos/        macOS 适配器（存储 / 设备身份 / 设置）
+  adapter_macos/        macOS 适配器（存储 / 设备身份 / 设置 / 聊天记录）
 apps/
   app_windows/          Windows 宿主 + Windows 专属适配器
   app_android/          Android 宿主 + Android 专属适配器 + 原生 MulticastLock
@@ -59,7 +63,8 @@ magic(4) | type(1) | flags(1) | sessionId(16) | length(4) | payload(n)
 ```
 
 - magic 固定 `LSP1`，头长 26 字节，单帧 payload 上限 8 MB
-- 帧类型：`hello 0x01` / `helloAck 0x02` / `offer 0x10` / `offerResponse 0x11` / `data 0x20` / `ack 0x21` / `complete 0x30` / `result 0x31` / `cancel 0x40` / `ping 0x50` / `pong 0x51`
+- 帧类型：`hello 0x01` / `helloAck 0x02` / `offer 0x10` / `offerResponse 0x11` / `data 0x20` / `ack 0x21` / `complete 0x30` / `result 0x31` / `cancel 0x40` / `ping 0x50` / `pong 0x51` / `chat 0x60` / `chatAck 0x61`
+- 聊天与文件传输共用同一个控制端口与握手流程，不额外占端口；`chatAck` 表示对端进程已收下这条消息，发送端据此把气泡标为"已送达"
 - 解码器面向字节流做增量处理，粘包拆包都在 `FrameDecoder` 内解决
 - 协议版本 `1.0`，主版本相同即可互通；次版本留给能力位扩展
 
@@ -70,6 +75,17 @@ magic(4) | type(1) | flags(1) | sessionId(16) | length(4) | payload(n)
 | 控制与数据（TCP） | 45873，被占用时顺延，最多试 10 个 |
 | UDP 心跳组播 | 45872 / `239.255.72.72` |
 | mDNS | 5353 / `224.0.0.251`，服务类型 `_lanshare._tcp.local` |
+
+## 下载
+
+前往 [Releases](https://github.com/polarisNoSnow/lanshare/releases) 下载现成产物，不需要配置开发环境：
+
+| 文件 | 平台 | 说明 |
+| --- | --- | --- |
+| `LanShare.exe` | Windows 10 / 11 | 单文件，双击即用。首次运行解压到 `%LOCALAPPDATA%\LanShare\app`，之后直接启动 |
+| `app-release.apk` | Android 7.0+ | 直接安装。当前是 debug 签名，自用无影响 |
+
+两个客户端要在同一网段。Android 首次启动会申请网络与组播相关权限，需要允许，否则收不到同网段设备。
 
 ## 快速开始
 
@@ -158,9 +174,9 @@ $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 ## 测试
 
 ```bash
-cd packages/core        && dart test          # 编解码、状态机、注册表、mDNS、集成
-cd packages/ui_kit      && flutter test       # 组件与截图基线
-cd packages/app_layer   && flutter test       # 控制器与端到端接收流程
+cd packages/core        && dart test          # 编解码、状态机、注册表、mDNS、聊天、集成
+cd packages/ui_kit      && flutter test       # 组件、聊天页、截图基线
+cd packages/app_layer   && flutter test       # 控制器、聊天收发、文件记录落库
 ```
 
 `packages/ui_kit/test/screenshot_test.dart` 依赖系统字体，截图基线在 `test/goldens/`。首次或改版式后需要 `flutter test --update-goldens` 重建。
@@ -180,11 +196,13 @@ dart run tool/send_probe.dart 45873 D:\some\file.zip 127.0.0.1
 
 ## 数据存放位置
 
-| 平台 | 设备身份 | 接收目录设置 | 默认接收目录 |
-| --- | --- | --- | --- |
-| Windows | `%APPDATA%\LanShare\identity.json` | `%APPDATA%\LanShare\settings.json` | 系统下载目录 |
-| Android | `/data/user/0/<pkg>/files/lanshare/identity.json` | 同目录 `settings.json` | `/storage/emulated/0/Android/data/<pkg>/files/Download` |
-| macOS | `~/Library/Application Support/LanShare/identity.json` | 同目录 `settings.json` | `~/Downloads` |
+| 平台 | 设备身份 | 接收目录设置 | 聊天与传输记录 | 默认接收目录 |
+| --- | --- | --- | --- | --- |
+| Windows | `%APPDATA%\LanShare\identity.json` | `%APPDATA%\LanShare\settings.json` | `%APPDATA%\LanShare\store\chat.json` | 系统下载目录 |
+| Android | `/data/user/0/<pkg>/files/lanshare/identity.json` | 同目录 `settings.json` | 同目录 `store/chat.json` | `/storage/emulated/0/Android/data/<pkg>/files/Download` |
+| macOS | `~/Library/Application Support/LanShare/identity.json` | 同目录 `settings.json` | 同目录 `store/chat.json` | `~/Downloads` |
+
+聊天记录采用"写临时文件再替换"的原子写，进程中断不会留下半截 JSON；读取失败时按空历史启动，不会因为一条脏数据打不开应用。
 
 Windows 桌面端没有控制台，启动与崩溃日志追加写入 `%TEMP%\lanshare_trace.log`。
 
@@ -195,6 +213,8 @@ Windows 桌面端没有控制台，启动与崩溃日志追加写入 `%TEMP%\lan
 - **Android 需持有 MulticastLock**：该锁只能走原生通道（`lanshare/multicast`），已在 `MainActivity.kt` 接入，启动时申请。真机行为仍需验证。
 - **release 用 debug 签名**：上架或长期分发前需要自建 keystore，并修改 `build.gradle.kts` 的 signingConfig。
 - **单 exe 可能被误报**：自解压 stub 无代码签名，个别杀软会启发式告警。
+- **聊天走短连接**：每条消息一次 TCP 握手（局域网内 <10ms），换来的是不需要连接池与保活，移动端进后台后没有"待恢复的连接"这种状态。消息量大时可以改为复用连接。
+- **"已送达"不等于"已读"**：`chatAck` 表示对端进程收下了消息，不代表用户看到了。
 
 ## 开发文档
 
