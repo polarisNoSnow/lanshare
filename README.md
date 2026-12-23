@@ -141,6 +141,23 @@ cd ../app_android
 flutter build apk --release          # 产物：build/app/outputs/flutter-apk/
 ```
 
+### 打包不同版本的 APK
+
+- 通用版本：包含三套 ABI，适配所有设备，体积较大
+```bash
+flutter build apk --release 
+```
+
+- 分包版本：通常会生成 3 个 APK 文件，分别对应 armeabi-v7a（32位ARM）、arm64-v8a（64位ARM）和 x86_64（64位x86）
+```bash
+flutter build apk --release --split-per-abi 
+```
+
+- 指定版本：仅包含 ARM64，适配 ARM64 设备
+```bash
+flutter build apk --release --target=android-arm64
+```
+
 ### 打包成单个 exe
 
 Flutter Windows 运行时必须动态加载 `flutter_windows.dll` 与 `data/` 目录，无法编译成真正的单文件。这里用自解压 stub 达到同样效果：把整个 Release 目录压进 PE 资源段，运行时先解压到 `%LOCALAPPDATA%\LanShare\app` 再启动主程序。
