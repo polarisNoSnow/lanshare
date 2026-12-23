@@ -92,7 +92,8 @@ cd d:\Coding\trae-ws\apps\app_android; flutter build apk --release
 两者都通过 GitHub Releases 分发，不进 git 历史（`.build/` 已在 `.gitignore` 中，APK 属于 `build/`）。
 
 ```powershell
-# 用 gh CLI 发布（需先 gh auth login）
+# gh CLI 装在 C:\Users\<用户>\AppData\Local\Programs\gh\bin\gh.exe
+# 它同时被注册成 git 的凭据助手：git config --global credential.https://github.com.helper
 gh release create v0.2.0 `
   ".build/portable/LanShare.exe" `
   "apps/app_android/build/app/outputs/flutter-apk/app-release.apk" `
